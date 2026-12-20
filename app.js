@@ -12,9 +12,6 @@
     yellow: "Yellow (Old)",
     green: "Green (New)"
   };
-  const YELLOW_HEX_SET = new Set(["FFE599", "FFF2CC", "FFD966", "FFFF00"]);
-  const GREEN_HEX_SET = new Set(["B6D7A8", "D9EAD3", "93C47D", "6AA84F"]);
-  const ISO_DATE_RE = /(\d{4}-\d{2}-\d{2})/;
 
   const CONFIG = window.WAZE_MAP_CONFIG || {};
   const APPS_SCRIPT_URL = String(CONFIG.appsScriptUrl || "").trim();
@@ -24,7 +21,7 @@
     units: {},        // ehak_kood -> { code, name, ov, mk, tyyp, cell, initialStatus, status, initialDate, checkedDate }
     cellToCode: {},   // "A2" -> ehak_kood
     layers: {},       // ehak_kood -> L.GeoJSON sublayer
-    clickMode: "cycle",
+    clickMode: "inspect",
     selectedCode: null,
     filterMk: "",
     filterOv: "",
@@ -73,14 +70,11 @@
     selCell: document.getElementById("sel-cell"),
     selDate: document.getElementById("sel-date"),
     btnSelDateToday: document.getElementById("btn-sel-date-today"),
-    btnSelDateClear: document.getElementById("btn-sel-date-clear"),
     syncBadge: document.getElementById("sync-badge"),
     btnSyncReload: document.getElementById("btn-sync-reload"),
     pinField: document.getElementById("pin-field"),
     editPin: document.getElementById("edit-pin"),
     btnExportXlsx: document.getElementById("btn-export-xlsx"),
-    btnImportXlsx: document.getElementById("btn-import-xlsx"),
-    fileImportXlsx: document.getElementById("file-import-xlsx"),
     btnResetLocal: document.getElementById("btn-reset-local"),
     statsModal: document.getElementById("stats-modal"),
     btnCloseStats: document.getElementById("btn-close-stats"),
@@ -639,7 +633,7 @@
       if (skippedCount > 0) {
         showToast("Synced " + sheetChanges.length + " cells (" + skippedCount + " absent from Leht1).");
       }
-      return { ok: true };
+      return { ok: true, editor: data.editor || "" };
     } catch (_err) {
       return { ok: false, error: "Network error" };
     }
@@ -702,7 +696,8 @@
         }
         return;
       }
-      showToast("Saved to Google Sheet (" + effective.length + ").", 1800);
+      const byWho = result.editor && result.editor !== "Anonymous" ? " as " + result.editor : "";
+      showToast("Saved" + byWho + " (" + effective.length + ").", 1800);
     } else {
       saveLocalOverrides();
     }
@@ -896,19 +891,6 @@
     el.searchResults.classList.remove("hidden");
   }
 
-  function extractNoteDate(cell) {
-    const note = cell.note;
-    if (!note) return "";
-    let text = "";
-    if (typeof note === "string") {
-      text = note;
-    } else if (Array.isArray(note.texts)) {
-      text = note.texts.map(function (t) { return t.text || ""; }).join("");
-    }
-    const m = ISO_DATE_RE.exec(text);
-    return m ? m[1] : "";
-  }
-
   async function exportXlsx() {
     if (!window.ExcelJS) {
       showToast("ExcelJS did not load.", 3500);
@@ -986,71 +968,6 @@
     a.remove();
     URL.revokeObjectURL(url);
     showToast("Exported waze_kinnistud_kulades_updated.xlsx.");
-  }
-
-  function classifyExcelFill(cell) {
-    const fill = cell.fill;
-    if (!fill || fill.type !== "pattern" || fill.pattern !== "solid" || !fill.fgColor) {
-      return "default";
-    }
-    const argb = String(fill.fgColor.argb || "").toUpperCase();
-    const hex6 = argb.length === 8 ? argb.slice(2) : argb;
-    if (YELLOW_HEX_SET.has(hex6)) return "yellow";
-    if (GREEN_HEX_SET.has(hex6)) return "green";
-    return "default";
-  }
-
-  async function importXlsx(file) {
-    if (!window.ExcelJS) {
-      showToast("ExcelJS did not load.", 3500);
-      return;
-    }
-    try {
-      const wb = new ExcelJS.Workbook();
-      const buf = await file.arrayBuffer();
-      await wb.xlsx.load(buf);
-      const ws = wb.getWorksheet("Leht1") || wb.worksheets[0];
-      if (!ws) {
-        showToast("No worksheet found in file.", 3500);
-        return;
-      }
-
-      const changes = [];
-      let yCount = 0;
-      let gCount = 0;
-      let dateCount = 0;
-
-      for (const addr in state.cellToCode) {
-        const code = state.cellToCode[addr];
-        const cell = ws.getCell(addr);
-        const nextStatus = classifyExcelFill(cell);
-        const nextDate = extractNoteDate(cell);
-        if (nextStatus === "yellow") yCount += 1;
-        if (nextStatus === "green") gCount += 1;
-        if (nextDate) dateCount += 1;
-        if (
-          state.units[code].status !== nextStatus ||
-          state.units[code].checkedDate !== nextDate
-        ) {
-          changes.push({ code: code, nextStatus: nextStatus, nextDate: nextDate });
-        }
-      }
-
-      if (changes.length === 0) {
-        showToast(
-          "Imported file matches current map (" +
-            yCount + " yellow, " + gCount + " green, " + dateCount + " dates)."
-        );
-        return;
-      }
-      await applyChanges(changes, true);
-      showToast(
-        "Imported " + file.name + " (" +
-          yCount + " yellow, " + gCount + " green, " + dateCount + " dates)."
-      );
-    } catch (_err) {
-      showToast("Could not read .xlsx file.", 4000);
-    }
   }
 
   // Initialize Leaflet map with Canvas renderer for smooth 4,715-polygon display.
@@ -1242,6 +1159,11 @@
 
   el.selDate.addEventListener("change", async function () {
     if (!state.selectedCode) return;
+    const u = state.units[state.selectedCode];
+    if (!el.selDate.value && u && u.status !== "default") {
+      el.selDate.value = u.checkedDate || "";
+      return;
+    }
     await applyChanges([{ code: state.selectedCode, nextDate: el.selDate.value || "" }], true);
   });
 
@@ -1250,20 +1172,7 @@
     await applyChanges([{ code: state.selectedCode, nextDate: todayIso() }], true);
   });
 
-  el.btnSelDateClear.addEventListener("click", async function () {
-    if (!state.selectedCode) return;
-    await applyChanges([{ code: state.selectedCode, nextDate: "" }], true);
-  });
-
   el.btnExportXlsx.addEventListener("click", exportXlsx);
-  el.btnImportXlsx.addEventListener("click", function () {
-    el.fileImportXlsx.click();
-  });
-  el.fileImportXlsx.addEventListener("change", function () {
-    const file = el.fileImportXlsx.files && el.fileImportXlsx.files[0];
-    el.fileImportXlsx.value = "";
-    if (file) importXlsx(file);
-  });
 
   el.btnResetLocal.addEventListener("click", function () {
     if (!window.confirm("Reset all local edits back to the initial workbook snapshot?")) return;
