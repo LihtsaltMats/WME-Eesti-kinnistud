@@ -138,10 +138,20 @@
           <span id="sync-badge" class="badge local">Local Mode</span>
           <button id="btn-sync-reload" class="btn secondary small hidden" type="button">Reload Sheet</button>
         </div>
-        <label id="pin-field" class="field hidden">
-          <span>Edit PIN (for live Google Sheet writes)</span>
-          <input id="edit-pin" type="password" placeholder="Enter editor PIN" autocomplete="off" />
-        </label>
+        <form id="pin-field" class="pin-form hidden" autocomplete="on">
+          <input type="text" name="username" autocomplete="username" value="Waze Kinnistud Editor" class="sr-only" tabindex="-1" readonly />
+          <label class="field" for="edit-pin">
+            <span>Edit PIN (for live Google Sheet writes)</span>
+          </label>
+          <div class="pin-input-row">
+            <input id="edit-pin" name="password" type="password" placeholder="Enter editor PIN" autocomplete="current-password" />
+            <button id="btn-save-pin" class="btn secondary small" type="submit">Save</button>
+          </div>
+          <label class="check-row">
+            <input id="remember-pin" type="checkbox" />
+            <span>Remember PIN on this device</span>
+          </label>
+        </form>
         <div class="inline-actions">
           <button id="btn-export-xlsx" class="btn primary small" type="button">Export .xlsx</button>
         </div>

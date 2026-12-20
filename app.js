@@ -6,6 +6,7 @@
   const STORAGE_KEY = "waze_kinnistud_edits_v2";
   const LEGACY_STORAGE_KEY = "waze_kinnistud_edits_v1";
   const PIN_STORAGE_KEY = "waze_kinnistud_pin_v1";
+  const PIN_LOCAL_KEY = "waze_kinnistud_pin_local_v1";
   const STATUS_NAMES = ["default", "yellow", "green"];
   const STATUS_LABELS = {
     default: "Unmarked",
@@ -74,6 +75,7 @@
     btnSyncReload: document.getElementById("btn-sync-reload"),
     pinField: document.getElementById("pin-field"),
     editPin: document.getElementById("edit-pin"),
+    rememberPin: document.getElementById("remember-pin"),
     btnExportXlsx: document.getElementById("btn-export-xlsx"),
     btnResetLocal: document.getElementById("btn-reset-local"),
     statsModal: document.getElementById("stats-modal"),
@@ -1194,17 +1196,46 @@
     el.btnSyncReload.classList.remove("hidden");
     el.btnResetLocal.classList.add("hidden");
     el.btnSyncReload.addEventListener("click", syncFromSheet);
-    try {
-      el.editPin.value = sessionStorage.getItem(PIN_STORAGE_KEY) || "";
-    } catch (_err) {
-      // Ignore sessionStorage errors.
-    }
-    el.editPin.addEventListener("input", function () {
+
+    const persistPin = function () {
+      const val = el.editPin.value;
       try {
-        sessionStorage.setItem(PIN_STORAGE_KEY, el.editPin.value);
+        sessionStorage.setItem(PIN_STORAGE_KEY, val);
+        if (el.rememberPin.checked && val) {
+          localStorage.setItem(PIN_LOCAL_KEY, val);
+        } else {
+          localStorage.removeItem(PIN_LOCAL_KEY);
+        }
       } catch (_err) {
-        // Ignore sessionStorage errors.
+        // Ignore storage errors.
       }
+    };
+
+    try {
+      const savedLocal = localStorage.getItem(PIN_LOCAL_KEY);
+      if (savedLocal) {
+        el.editPin.value = savedLocal;
+        el.rememberPin.checked = true;
+      } else {
+        el.editPin.value = sessionStorage.getItem(PIN_STORAGE_KEY) || "";
+      }
+    } catch (_err) {
+      // Ignore storage errors.
+    }
+
+    el.editPin.addEventListener("input", persistPin);
+    el.rememberPin.addEventListener("change", function () {
+      persistPin();
+      if (el.rememberPin.checked && el.editPin.value) {
+        showToast("PIN saved on this device.", 1800);
+      } else if (!el.rememberPin.checked) {
+        showToast("PIN removed from device storage.", 1800);
+      }
+    });
+    el.pinField.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      persistPin();
+      showToast(el.editPin.value ? "PIN ready." : "PIN cleared.", 1800);
     });
   }
 
