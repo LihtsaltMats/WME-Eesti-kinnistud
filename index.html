@@ -50,15 +50,15 @@
       <section class="card">
         <div class="section-title">Click Action</div>
         <div class="mode-group" id="mode-group" role="group" aria-label="Click action">
-          <button type="button" class="mode-btn active" data-mode="cycle">Cycle</button>
+          <button type="button" class="mode-btn active" data-mode="inspect">Inspect</button>
           <button type="button" class="mode-btn green" data-mode="green">Green</button>
           <button type="button" class="mode-btn yellow" data-mode="yellow">Yellow</button>
           <button type="button" class="mode-btn" data-mode="default">Clear</button>
-          <button type="button" class="mode-btn" data-mode="inspect">Inspect</button>
+          <button type="button" class="mode-btn" data-mode="cycle">Cycle</button>
         </div>
         <div class="inline-actions">
           <button id="btn-undo" class="btn secondary small" type="button" disabled>Undo</button>
-          <span id="mode-hint" class="hint-text">Click a polygon to cycle status.</span>
+          <span id="mode-hint" class="hint-text">Click a polygon to inspect without edit.</span>
         </div>
       </section>
 
@@ -128,7 +128,6 @@
               <input id="sel-date" type="date" />
             </label>
             <button id="btn-sel-date-today" class="btn secondary small" type="button">Today</button>
-            <button id="btn-sel-date-clear" class="btn secondary small" type="button">Clear</button>
           </div>
         </div>
       </section>
@@ -145,8 +144,6 @@
         </label>
         <div class="inline-actions">
           <button id="btn-export-xlsx" class="btn primary small" type="button">Export .xlsx</button>
-          <button id="btn-import-xlsx" class="btn secondary small" type="button">Import .xlsx</button>
-          <input id="file-import-xlsx" type="file" accept=".xlsx" class="hidden" />
         </div>
         <div class="inline-actions">
           <button id="btn-reset-local" class="btn danger small" type="button">Reset Local Edits</button>
