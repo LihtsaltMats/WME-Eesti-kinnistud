@@ -371,26 +371,6 @@ html, body {
   margin-top: 8px;
 }
 
-.date-row {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid #f1f5f9;
-  display: flex;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.date-field {
-  flex: 1 1 130px;
-  min-width: 0;
-}
-
-.date-row .btn {
-  padding: 6px 8px;
-  white-space: nowrap;
-}
-
 .sync-row {
   display: flex;
   align-items: center;

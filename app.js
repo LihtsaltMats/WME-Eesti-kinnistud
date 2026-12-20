@@ -68,9 +68,7 @@
     selDetails: document.getElementById("selected-details"),
     selName: document.getElementById("sel-name"),
     selMeta: document.getElementById("sel-meta"),
-    selCell: document.getElementById("sel-cell"),
-    selDate: document.getElementById("sel-date"),
-    btnSelDateToday: document.getElementById("btn-sel-date-today"),
+    selStatus: document.getElementById("sel-status"),
     syncBadge: document.getElementById("sync-badge"),
     btnSyncReload: document.getElementById("btn-sync-reload"),
     pinField: document.getElementById("pin-field"),
@@ -168,14 +166,13 @@
   }
 
   function tooltipHtml(unit) {
-    const cellText = unit.cell ? "Cell " + unit.cell : "Not in Leht1";
     const dateLine = unit.checkedDate
       ? "<br/>Checked: <strong>" + escapeHtml(unit.checkedDate) + "</strong>"
       : "";
     return (
       "<strong>" + escapeHtml(unit.name) + "</strong><br/>" +
       escapeHtml(unit.ov) + ", " + escapeHtml(unit.mk) + "<br/>" +
-      "EHAK " + escapeHtml(unit.code) + " · " + escapeHtml(cellText) + "<br/>" +
+      "EHAK " + escapeHtml(unit.code) + "<br/>" +
       "Status: <strong>" + escapeHtml(STATUS_LABELS[unit.status]) + "</strong>" +
       dateLine
     );
@@ -525,10 +522,9 @@
     el.selDetails.classList.remove("hidden");
     el.selName.textContent = u.name;
     el.selMeta.textContent = u.ov + " · " + u.mk + " · EHAK " + u.code;
-    el.selCell.textContent =
-      (u.cell ? "Sheet cell: " + u.cell : "Sheet cell: absent from Leht1") +
-      " · Status: " + STATUS_LABELS[u.status];
-    el.selDate.value = u.checkedDate || "";
+    el.selStatus.textContent =
+      "Status: " + STATUS_LABELS[u.status] +
+      (u.checkedDate ? " · Checked: " + u.checkedDate : "");
   }
 
   function selectUnit(code, zoomTo) {
@@ -1157,21 +1153,6 @@
       if (!state.selectedCode) return;
       await applyChanges([{ code: state.selectedCode, nextStatus: btn.dataset.selStatus }], true);
     });
-  });
-
-  el.selDate.addEventListener("change", async function () {
-    if (!state.selectedCode) return;
-    const u = state.units[state.selectedCode];
-    if (!el.selDate.value && u && u.status !== "default") {
-      el.selDate.value = u.checkedDate || "";
-      return;
-    }
-    await applyChanges([{ code: state.selectedCode, nextDate: el.selDate.value || "" }], true);
-  });
-
-  el.btnSelDateToday.addEventListener("click", async function () {
-    if (!state.selectedCode) return;
-    await applyChanges([{ code: state.selectedCode, nextDate: todayIso() }], true);
   });
 
   el.btnExportXlsx.addEventListener("click", exportXlsx);
