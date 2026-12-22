@@ -294,6 +294,9 @@ html, body {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
 }
 
 .btn:disabled {
@@ -369,6 +372,55 @@ html, body {
 
 .sel-btns {
   margin-top: 8px;
+}
+
+.sel-progress {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.sel-changes {
+  color: var(--yellow-text);
+  font-weight: 600;
+}
+
+.changes-list {
+  margin-top: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #f8fafc;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.change-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 4px;
+}
+
+.change-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.change-link {
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.change-link:hover {
+  text-decoration: underline;
 }
 
 .sync-row {

@@ -10,18 +10,23 @@
   const STATUS_NAMES = ["default", "yellow", "green"];
   const STATUS_LABELS = {
     default: "Unmarked",
-    yellow: "Yellow (Old)",
-    green: "Green (New)"
+    yellow: "Yellow (Check)",
+    green: "Green (Up to date)"
   };
 
   const CONFIG = window.WAZE_MAP_CONFIG || {};
   const APPS_SCRIPT_URL = String(CONFIG.appsScriptUrl || "").trim();
+  const RAW_ADDR_URL = String(CONFIG.addressesDataUrl || "").trim();
+  const ADDRESSES_DATA_URL = RAW_ADDR_URL ? RAW_ADDR_URL.replace(/\/?$/, "/") : "";
 
   // Application state
   const state = {
     units: {},        // ehak_kood -> { code, name, ov, mk, tyyp, cell, initialStatus, status, initialDate, checkedDate }
     cellToCode: {},   // "A2" -> ehak_kood
     layers: {},       // ehak_kood -> L.GeoJSON sublayer
+    progress: {},     // "mk|ov|name" -> { done, skipped, total, updatedAt }
+    changesSummary: null,
+    monthChangesCache: {},
     clickMode: "inspect",
     selectedCode: null,
     filterMk: "",
@@ -29,7 +34,6 @@
     filterStatus: "",
     undoStack: [],
     sheetTemplate: null,
-    liveSynced: false,
     statsView: "ov",
     statsStateFilter: "all",
     statsSort: "pct-desc",
@@ -69,6 +73,12 @@
     selName: document.getElementById("sel-name"),
     selMeta: document.getElementById("sel-meta"),
     selStatus: document.getElementById("sel-status"),
+    selProgress: document.getElementById("sel-progress"),
+    selChangesSummary: document.getElementById("sel-changes-summary"),
+    btnOpenWme: document.getElementById("btn-open-wme"),
+    btnOpenWmeChanges: document.getElementById("btn-open-wme-changes"),
+    btnShowChanges: document.getElementById("btn-show-changes"),
+    selChangesList: document.getElementById("sel-changes-list"),
     syncBadge: document.getElementById("sync-badge"),
     btnSyncReload: document.getElementById("btn-sync-reload"),
     pinField: document.getElementById("pin-field"),
@@ -115,11 +125,81 @@
       .replace(/"/g, "&quot;");
   }
 
+  function asulaKey(unit) {
+    return unit.mk + "|" + unit.ov + "|" + unit.name;
+  }
+
+  function getUnitProgress(unit) {
+    const p = state.progress[asulaKey(unit)];
+    if (!p || (!(p.done > 0) && !(p.skipped > 0))) return null;
+    return p;
+  }
+
+  function formatProgress(prog) {
+    const done = (Number(prog.done) || 0) + (Number(prog.skipped) || 0);
+    const total = Number(prog.total) || 0;
+    if (total > 0) {
+      const pct = Math.min(100, (done / total) * 100).toFixed(1);
+      return done + " / " + total + " (" + pct + "%)";
+    }
+    return String(done);
+  }
+
+  function getPendingChanges(unit) {
+    const empty = { entries: [], months: [], added: 0, renamed: 0, deleted: 0, total: 0 };
+    if (!state.changesSummary || !state.changesSummary.by_settlement) return empty;
+    if (unit.status !== "yellow") return empty;
+    const list = state.changesSummary.by_settlement[asulaKey(unit)];
+    if (!Array.isArray(list) || list.length === 0) return empty;
+    const entries = list.filter(function (e) {
+      const stamp = e.published || e.date;
+      return !unit.checkedDate || (stamp && stamp > unit.checkedDate);
+    });
+    if (entries.length === 0) return empty;
+    let added = 0;
+    let renamed = 0;
+    let deleted = 0;
+    const months = [];
+    entries.forEach(function (e) {
+      added += Number(e.added) || 0;
+      renamed += Number(e.renamed) || 0;
+      deleted += Number(e.deleted) || 0;
+      if (e.month && !months.includes(e.month)) months.push(e.month);
+    });
+    return { entries, months, added, renamed, deleted, total: added + renamed + deleted };
+  }
+
+  function buildWmeUrl(unit, mode) {
+    let lat = 58.65;
+    let lon = 25.0;
+    const layer = state.layers[unit.code];
+    if (layer && layer.getBounds) {
+      const b = layer.getBounds();
+      if (b.isValid()) {
+        const c = b.getCenter();
+        lat = c.lat;
+        lon = c.lng;
+      }
+    }
+    const tag = encodeURIComponent(asulaKey(unit) + "|" + (mode || "full"));
+    return (
+      "https://www.waze.com/en-GB/editor/?env=row&lat=" +
+      lat.toFixed(5) +
+      "&lon=" +
+      lon.toFixed(5) +
+      "&zoomLevel=16#eea=" +
+      tag
+    );
+  }
+
   function matchesFilter(unit) {
     if (state.filterMk && unit.mk !== state.filterMk) return false;
     if (state.filterOv && unit.ov !== state.filterOv) return false;
-    if (state.filterStatus === "done") {
-      return unit.status === "yellow" || unit.status === "green";
+    if (state.filterStatus === "yellow-changed") {
+      return unit.status === "yellow" && getPendingChanges(unit).total > 0;
+    }
+    if (state.filterStatus === "in-progress") {
+      return unit.status !== "green" && Boolean(getUnitProgress(unit));
     }
     if (state.filterStatus && unit.status !== state.filterStatus) return false;
     return true;
@@ -128,6 +208,7 @@
   function polygonStyle(unit) {
     const visible = matchesFilter(unit);
     const isSelected = state.selectedCode === unit.code;
+    const hasProgress = unit.status !== "green" && Boolean(getUnitProgress(unit));
 
     let fillColor = "#94a3b8";
     let fillOpacity = 0.08;
@@ -147,6 +228,13 @@
       color = "#1b5e20";
       weight = 0.75;
       opacity = 0.85;
+    }
+
+    if (hasProgress) {
+      color = "#2563eb";
+      weight = 1.6;
+      opacity = 0.9;
+      if (unit.status === "default") fillOpacity = 0.16;
     }
 
     if (!visible) {
@@ -169,12 +257,22 @@
     const dateLine = unit.checkedDate
       ? "<br/>Checked: <strong>" + escapeHtml(unit.checkedDate) + "</strong>"
       : "";
+    const prog = unit.status !== "green" ? getUnitProgress(unit) : null;
+    const progLine = prog
+      ? "<br/>In progress: <strong>" + escapeHtml(formatProgress(prog)) + "</strong>"
+      : "";
+    const pend = unit.status === "yellow" ? getPendingChanges(unit) : { total: 0 };
+    const changeLine = pend.total > 0
+      ? "<br/>ADS changes: <strong>+" + pend.added + " / ~" + pend.renamed + " / -" + pend.deleted + "</strong>"
+      : "";
     return (
       "<strong>" + escapeHtml(unit.name) + "</strong><br/>" +
       escapeHtml(unit.ov) + ", " + escapeHtml(unit.mk) + "<br/>" +
       "EHAK " + escapeHtml(unit.code) + "<br/>" +
       "Status: <strong>" + escapeHtml(STATUS_LABELS[unit.status]) + "</strong>" +
-      dateLine
+      dateLine +
+      progLine +
+      changeLine
     );
   }
 
@@ -200,9 +298,23 @@
   function computeAreaBreakdown() {
     const mkMap = new Map();
     const ovMap = new Map();
+    let totalUnits = 0;
+    let totalDone = 0;
+    let scopeTotal = 0;
+    let scopeYellow = 0;
+    let scopeGreen = 0;
+    let scopeDef = 0;
 
     for (const code in state.units) {
       const u = state.units[code];
+      totalUnits += 1;
+      if (u.status === "green") totalDone += 1;
+      if ((!state.filterMk || u.mk === state.filterMk) && (!state.filterOv || u.ov === state.filterOv)) {
+        scopeTotal += 1;
+        if (u.status === "yellow") scopeYellow += 1;
+        else if (u.status === "green") scopeGreen += 1;
+        else scopeDef += 1;
+      }
       if (!mkMap.has(u.mk)) {
         mkMap.set(u.mk, {
           name: u.mk,
@@ -246,10 +358,14 @@
     }
 
     const finalize = function (rec) {
-      rec.done = rec.yellow + rec.green;
-      rec.pct = rec.total > 0 ? (rec.done / rec.total) * 100 : 0;
+      rec.done = rec.green;
+      rec.pct = rec.total > 0 ? (rec.green / rec.total) * 100 : 0;
       rec.state =
-        rec.done === rec.total ? "done" : rec.done > 0 ? "partial" : "unstarted";
+        rec.green === rec.total
+          ? "done"
+          : (rec.green > 0 || rec.yellow > 0)
+            ? "partial"
+            : "unstarted";
       return rec;
     };
 
@@ -259,26 +375,19 @@
     });
     const mkList = Array.from(mkMap.values()).map(finalize);
 
-    return { mkList, ovList };
+    return {
+      mkList,
+      ovList,
+      totalUnits,
+      totalDone,
+      scope: { total: scopeTotal, yellow: scopeYellow, green: scopeGreen, def: scopeDef }
+    };
   }
 
   function updateStats() {
-    let total = 0;
-    let yellow = 0;
-    let green = 0;
-    let def = 0;
-
-    for (const code in state.units) {
-      const u = state.units[code];
-      if (state.filterMk && u.mk !== state.filterMk) continue;
-      if (state.filterOv && u.ov !== state.filterOv) continue;
-      total += 1;
-      if (u.status === "yellow") yellow += 1;
-      else if (u.status === "green") green += 1;
-      else def += 1;
-    }
-
-    const done = yellow + green;
+    const breakdown = computeAreaBreakdown();
+    const { total, yellow, green, def } = breakdown.scope;
+    const done = green;
     const pct = total > 0 ? ((done / total) * 100).toFixed(1) : "0.0";
     const yPct = total > 0 ? (yellow / total) * 100 : 0;
     const gPct = total > 0 ? (green / total) * 100 : 0;
@@ -295,13 +404,12 @@
     el.countGreen.textContent = String(green);
     el.countDefault.textContent = String(def);
 
-    const { ovList } = computeAreaBreakdown();
-    const ovDone = ovList.filter(function (o) { return o.state === "done"; }).length;
+    const ovDone = breakdown.ovList.filter(function (o) { return o.state === "done"; }).length;
     el.ovDoneSummary.textContent =
-      "Municipalities 100% done: " + ovDone + " / " + ovList.length;
+      "Municipalities 100% done: " + ovDone + " / " + breakdown.ovList.length;
 
     if (!el.statsModal.classList.contains("hidden")) {
-      renderStatsModal();
+      renderStatsModal(breakdown);
     }
   }
 
@@ -372,8 +480,8 @@
     const gBar = document.createElement("div");
     gBar.className = "progress-fill green";
     gBar.style.width = ((rec.green / rec.total) * 100).toFixed(2) + "%";
-    track.appendChild(yBar);
     track.appendChild(gBar);
+    track.appendChild(yBar);
 
     const pctSpan = document.createElement("span");
     pctSpan.className = "mini-pct";
@@ -409,33 +517,26 @@
       }
       updateBulkBox();
       refreshAllVisuals();
-      updateStats();
       closeStatsModal();
+      updateStats();
       zoomToCurrentFilter();
     });
 
     return tr;
   }
 
-  function renderStatsModal() {
-    const { mkList, ovList } = computeAreaBreakdown();
+  function renderStatsModal(precomputed) {
+    const { mkList, ovList, totalUnits, totalDone } = precomputed || computeAreaBreakdown();
     const ovDone = ovList.filter(function (o) { return o.state === "done"; }).length;
     const ovPartial = ovList.filter(function (o) { return o.state === "partial"; }).length;
     const ovUnstarted = ovList.filter(function (o) { return o.state === "unstarted"; }).length;
     const mkDone = mkList.filter(function (m) { return m.state === "done"; }).length;
 
-    let totalUnits = 0;
-    let totalDone = 0;
-    for (const code in state.units) {
-      totalUnits += 1;
-      if (state.units[code].status !== "default") totalDone += 1;
-    }
-
     el.kpiOvDone.textContent = ovDone + " / " + ovList.length;
     el.kpiOvPartial.textContent = ovPartial + " / " + ovList.length;
     el.kpiOvUnstarted.textContent = ovUnstarted + " / " + ovList.length;
     el.kpiAsulaDone.textContent =
-      totalDone + " / " + totalUnits + " (" + ((totalDone / totalUnits) * 100).toFixed(1) + "%)";
+      totalDone + " / " + totalUnits + " (" + (totalUnits > 0 ? ((totalDone / totalUnits) * 100).toFixed(1) : "0.0") + "%)";
     el.kpiMkDone.textContent = "Counties 100% done: " + mkDone + " / " + mkList.length;
 
     const matchState = function (rec) {
@@ -511,7 +612,10 @@
     el.statsModal.classList.add("hidden");
   }
 
+  let changesReqSeq = 0;
+
   function updateSelectedCard() {
+    changesReqSeq += 1;
     if (!state.selectedCode || !state.units[state.selectedCode]) {
       el.selEmpty.classList.remove("hidden");
       el.selDetails.classList.add("hidden");
@@ -525,6 +629,135 @@
     el.selStatus.textContent =
       "Status: " + STATUS_LABELS[u.status] +
       (u.checkedDate ? " · Checked: " + u.checkedDate : "");
+
+    const prog = u.status !== "green" ? getUnitProgress(u) : null;
+    if (prog) {
+      el.selProgress.textContent = "In progress: " + formatProgress(prog);
+      el.selProgress.classList.remove("hidden");
+    } else {
+      el.selProgress.classList.add("hidden");
+      el.selProgress.textContent = "";
+    }
+
+    el.btnOpenWme.href = buildWmeUrl(u, "full");
+    const pend = getPendingChanges(u);
+    if (pend.total > 0) {
+      const parts = [];
+      if (pend.added) parts.push("+" + pend.added + " added");
+      if (pend.renamed) parts.push(pend.renamed + " renamed");
+      if (pend.deleted) parts.push("-" + pend.deleted + " deleted");
+      el.selChangesSummary.textContent =
+        "ADS changes" + (u.checkedDate ? " since " + u.checkedDate : "") + ": " + parts.join(", ");
+      el.selChangesSummary.classList.remove("hidden");
+      el.btnOpenWmeChanges.href = buildWmeUrl(u, "changes");
+      el.btnOpenWmeChanges.textContent = "Open Changes in WME (+" + pend.total + ")";
+      el.btnOpenWmeChanges.classList.remove("hidden");
+      el.btnShowChanges.textContent = "Show Changes";
+      el.btnShowChanges.classList.remove("hidden");
+    } else {
+      el.selChangesSummary.classList.add("hidden");
+      el.selChangesSummary.textContent = "";
+      el.btnOpenWmeChanges.classList.add("hidden");
+      el.btnShowChanges.classList.add("hidden");
+    }
+    el.selChangesList.classList.add("hidden");
+    el.selChangesList.innerHTML = "";
+  }
+
+  async function showSelectedChanges() {
+    if (!state.selectedCode || !state.units[state.selectedCode] || !ADDRESSES_DATA_URL) return;
+    const u = state.units[state.selectedCode];
+    const pend = getPendingChanges(u);
+    if (pend.months.length === 0) return;
+
+    if (!el.selChangesList.classList.contains("hidden")) {
+      changesReqSeq += 1;
+      el.selChangesList.classList.add("hidden");
+      el.btnShowChanges.textContent = "Show Changes";
+      return;
+    }
+
+    const mySeq = ++changesReqSeq;
+    el.btnShowChanges.textContent = "Hide Changes";
+    el.selChangesList.innerHTML = "";
+    const loadingRow = document.createElement("div");
+    loadingRow.className = "hint-text";
+    loadingRow.textContent = "Load changes...";
+    el.selChangesList.appendChild(loadingRow);
+    el.selChangesList.classList.remove("hidden");
+
+    const key = asulaKey(u);
+    const items = [];
+    try {
+      const monthDatas = await Promise.all(
+        pend.months.map(async function (month) {
+          if (!state.monthChangesCache[month]) {
+            const res = await fetch(ADDRESSES_DATA_URL + "changes/" + month + ".json", { cache: "no-cache" });
+            if (!res.ok) throw new Error("HTTP " + res.status);
+            state.monthChangesCache[month] = await res.json();
+          }
+          return state.monthChangesCache[month];
+        })
+      );
+      if (mySeq !== changesReqSeq || state.selectedCode !== u.code) return;
+
+      monthDatas.forEach(function (data) {
+        const matchRec = function (r) {
+          return r && (r.county + "|" + r.municipality + "|" + r.settlement) === key;
+        };
+        (data.added || []).forEach(function (r) {
+          if (matchRec(r)) items.push({ icon: "🆕", text: r.short || r.full, lat: r.lat, lon: r.lon });
+        });
+        (data.renamed || []).forEach(function (g) {
+          const all = (g.new || []).concat(g.old || []);
+          if (!all.some(matchRec)) return;
+          const oldTxt = (g.old || []).map(function (r) { return r.short || r.full; }).join(", ");
+          const newTxt = (g.new || []).map(function (r) { return r.short || r.full; }).join(", ");
+          const pt = (g.new && g.new[0]) || (g.old && g.old[0]) || {};
+          items.push({ icon: "✏️", text: oldTxt + " ➔ " + newTxt, lat: pt.lat, lon: pt.lon });
+        });
+        (data.deleted || []).forEach(function (r) {
+          if (matchRec(r)) items.push({ icon: "🗑️", text: r.short || r.full, lat: r.lat, lon: r.lon });
+        });
+      });
+
+      el.selChangesList.innerHTML = "";
+      if (items.length === 0) {
+        const emptyRow = document.createElement("div");
+        emptyRow.className = "hint-text";
+        emptyRow.textContent = "No change details found.";
+        el.selChangesList.appendChild(emptyRow);
+        return;
+      }
+      items.forEach(function (it) {
+        const row = document.createElement("div");
+        row.className = "change-row";
+        const lbl = document.createElement("span");
+        lbl.textContent = it.icon + " " + it.text;
+        row.appendChild(lbl);
+        if (it.lat != null && it.lon != null) {
+          const link = document.createElement("a");
+          link.className = "change-link";
+          link.target = "_blank";
+          link.rel = "noopener";
+          link.href =
+            "https://www.waze.com/en-GB/editor/?env=row&zoomLevel=19&lat=" +
+            Number(it.lat).toFixed(5) +
+            "&lon=" +
+            Number(it.lon).toFixed(5);
+          link.textContent = "WME";
+          row.appendChild(link);
+        }
+        el.selChangesList.appendChild(row);
+      });
+    } catch (_err) {
+      if (mySeq !== changesReqSeq || state.selectedCode !== u.code) return;
+      el.selChangesList.innerHTML = "";
+      const errRow = document.createElement("div");
+      errRow.className = "hint-text";
+      errRow.textContent = "Could not load change details.";
+      el.selChangesList.appendChild(errRow);
+    }
   }
 
   function selectUnit(code, zoomTo) {
@@ -585,16 +818,20 @@
     return "default";
   }
 
+  let sheetOpChain = Promise.resolve();
+
+  function enqueueSheetOp(fn) {
+    const run = sheetOpChain.then(fn, fn);
+    sheetOpChain = run.catch(function () {});
+    return run;
+  }
+
   async function pushUpdatesToSheet(changes) {
     if (!APPS_SCRIPT_URL) return { ok: true };
     const sheetChanges = changes.filter(function (c) {
       return Boolean(state.units[c.code].cell);
     });
-    const skippedCount = changes.length - sheetChanges.length;
-    if (sheetChanges.length === 0) {
-      showToast("Saved locally only: this asula has no cell in Leht1.", 3500);
-      return { ok: true };
-    }
+    if (sheetChanges.length === 0) return { ok: true };
 
     const payload =
       sheetChanges.length === 1
@@ -603,16 +840,19 @@
             cell: state.units[sheetChanges[0].code].cell,
             status: sheetChanges[0].nextStatus,
             date: sheetChanges[0].nextDate,
+            asula: sheetChanges[0].nextStatus === "green" ? asulaKey(state.units[sheetChanges[0].code]) : undefined,
             pin: el.editPin.value
           }
         : {
             action: "batch",
             updates: sheetChanges.map(function (c) {
-              return {
+              const item = {
                 cell: state.units[c.code].cell,
                 status: c.nextStatus,
                 date: c.nextDate
               };
+              if (c.nextStatus === "green") item.asula = asulaKey(state.units[c.code]);
+              return item;
             }),
             pin: el.editPin.value
           };
@@ -628,118 +868,149 @@
       if (!data || !data.ok) {
         return { ok: false, error: (data && data.error) || "Write failed" };
       }
-      if (skippedCount > 0) {
-        showToast("Synced " + sheetChanges.length + " cells (" + skippedCount + " absent from Leht1).");
-      }
       return { ok: true, editor: data.editor || "" };
     } catch (_err) {
       return { ok: false, error: "Network error" };
     }
   }
 
-  async function applyChanges(changes, recordUndo) {
-    const today = todayIso();
-    const effective = [];
+  function applyChanges(changes, recordUndo) {
+    return enqueueSheetOp(async function () {
+      const today = todayIso();
+      const effective = [];
 
-    changes.forEach(function (c) {
-      const u = state.units[c.code];
-      if (!u) return;
-      const nextStatus = c.nextStatus !== undefined ? c.nextStatus : u.status;
-      let nextDate;
-      if (c.nextDate !== undefined) {
-        nextDate = c.nextDate;
-      } else if (nextStatus === "default") {
-        nextDate = "";
-      } else if (nextStatus !== u.status) {
-        nextDate = today;
-      } else {
-        nextDate = u.checkedDate;
-      }
-
-      if (u.status !== nextStatus || u.checkedDate !== nextDate) {
-        effective.push({
-          code: c.code,
-          prevStatus: u.status,
-          nextStatus: nextStatus,
-          prevDate: u.checkedDate,
-          nextDate: nextDate
-        });
-      }
-    });
-
-    if (effective.length === 0) return;
-
-    effective.forEach(function (c) {
-      state.units[c.code].status = c.nextStatus;
-      state.units[c.code].checkedDate = c.nextDate;
-      refreshUnitVisual(c.code);
-    });
-    updateStats();
-    updateSelectedCard();
-
-    if (APPS_SCRIPT_URL) {
-      const result = await pushUpdatesToSheet(effective);
-      if (!result.ok) {
-        effective.forEach(function (c) {
-          state.units[c.code].status = c.prevStatus;
-          state.units[c.code].checkedDate = c.prevDate;
-          refreshUnitVisual(c.code);
-        });
-        updateStats();
-        updateSelectedCard();
-        showToast("Sync error: " + result.error, 4000);
-        if (result.error === "Invalid PIN") {
-          el.pinField.classList.remove("hidden");
-          el.editPin.focus();
+      changes.forEach(function (c) {
+        const u = state.units[c.code];
+        if (!u) return;
+        const nextStatus = c.nextStatus !== undefined ? c.nextStatus : u.status;
+        let nextDate;
+        if (c.nextDate !== undefined) {
+          nextDate = c.nextDate;
+        } else if (nextStatus === "default") {
+          nextDate = "";
+        } else if (nextStatus !== u.status) {
+          nextDate = today;
+        } else {
+          nextDate = u.checkedDate;
         }
-        return;
-      }
-      const byWho = result.editor && result.editor !== "Anonymous" ? " as " + result.editor : "";
-      showToast("Saved" + byWho + " (" + effective.length + ").", 1800);
-    } else {
-      saveLocalOverrides();
-    }
 
-    if (recordUndo) {
-      state.undoStack.push(effective);
-      if (state.undoStack.length > 50) state.undoStack.shift();
-      el.btnUndo.disabled = false;
+        if (u.status !== nextStatus || u.checkedDate !== nextDate) {
+          effective.push({
+            code: c.code,
+            prevStatus: u.status,
+            nextStatus: nextStatus,
+            prevDate: u.checkedDate,
+            nextDate: nextDate
+          });
+        }
+      });
+
+      if (effective.length === 0) return true;
+
+      effective.forEach(function (c) {
+        state.units[c.code].status = c.nextStatus;
+        state.units[c.code].checkedDate = c.nextDate;
+        refreshUnitVisual(c.code);
+      });
+      updateStats();
+      updateSelectedCard();
+
+      if (APPS_SCRIPT_URL) {
+        const result = await pushUpdatesToSheet(effective);
+        if (!result.ok) {
+          effective.forEach(function (c) {
+            state.units[c.code].status = c.prevStatus;
+            state.units[c.code].checkedDate = c.prevDate;
+            refreshUnitVisual(c.code);
+          });
+          updateStats();
+          updateSelectedCard();
+          showToast("Sync error: " + result.error, 4000);
+          if (result.error === "Invalid PIN") {
+            el.pinField.classList.remove("hidden");
+            el.editPin.focus();
+          }
+          return false;
+        }
+        effective.forEach(function (c) {
+          if (c.nextStatus === "green") {
+            delete state.progress[asulaKey(state.units[c.code])];
+            refreshUnitVisual(c.code);
+          }
+        });
+        updateSelectedCard();
+        const byWho = result.editor && result.editor !== "Anonymous" ? " as " + result.editor : "";
+        showToast("Saved" + byWho + " (" + effective.length + ").", 1800);
+      } else {
+        saveLocalOverrides();
+      }
+
+      if (recordUndo) {
+        state.undoStack.push(effective);
+        if (state.undoStack.length > 50) state.undoStack.shift();
+        el.btnUndo.disabled = false;
+      }
+      return true;
+    });
+  }
+
+  function syncFromSheet() {
+    if (!APPS_SCRIPT_URL) return Promise.resolve();
+    return enqueueSheetOp(async function () {
+      el.syncBadge.textContent = "Sync...";
+      el.syncBadge.className = "badge local";
+      try {
+        const res = await fetch(APPS_SCRIPT_URL, { method: "GET" });
+        const data = await res.json();
+        if (!data || !data.ok || !data.cells) {
+          throw new Error((data && data.error) || "Read failed");
+        }
+        const dates = data.dates || {};
+        state.progress = (data.progress && typeof data.progress === "object") ? data.progress : {};
+        for (const code in state.units) {
+          const u = state.units[code];
+          if (u.cell) {
+            u.status = data.cells[u.cell] || "default";
+            u.checkedDate = dates[u.cell] || "";
+          }
+        }
+        if (data.hasPin) {
+          el.pinField.classList.remove("hidden");
+        }
+        el.syncBadge.textContent = "Live Google Sheet";
+        el.syncBadge.className = "badge live";
+        showToast("Loaded live statuses and dates from Google Sheet.");
+      } catch (_err) {
+        el.syncBadge.textContent = "Sync Error";
+        el.syncBadge.className = "badge error";
+        showToast("Could not load live Google Sheet.", 4000);
+      }
+    });
+  }
+
+  async function loadChangesSummary() {
+    if (!ADDRESSES_DATA_URL) return;
+    try {
+      const res = await fetch(ADDRESSES_DATA_URL + "changes-summary.json", { cache: "no-cache" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && typeof data === "object" && data.by_settlement) {
+        state.changesSummary = data;
+      }
+    } catch (_err) {
+      // Optional data source; ignore network or 404 errors.
     }
   }
 
-  async function syncFromSheet() {
-    if (!APPS_SCRIPT_URL) return;
-    el.syncBadge.textContent = "Sync...";
-    el.syncBadge.className = "badge local";
-    try {
-      const res = await fetch(APPS_SCRIPT_URL, { method: "GET" });
-      const data = await res.json();
-      if (!data || !data.ok || !data.cells) {
-        throw new Error((data && data.error) || "Read failed");
-      }
-      const dates = data.dates || {};
-      for (const code in state.units) {
-        const u = state.units[code];
-        if (u.cell) {
-          u.status = data.cells[u.cell] || "default";
-          u.checkedDate = dates[u.cell] || "";
-        }
-      }
-      if (data.hasPin) {
-        el.pinField.classList.remove("hidden");
-      }
-      state.liveSynced = true;
-      el.syncBadge.textContent = "Live Google Sheet";
-      el.syncBadge.className = "badge live";
-      refreshAllVisuals();
-      updateStats();
-      updateSelectedCard();
-      showToast("Loaded live statuses and dates from Google Sheet.");
-    } catch (_err) {
-      el.syncBadge.textContent = "Sync Error";
-      el.syncBadge.className = "badge error";
-      showToast("Could not load live Google Sheet.", 4000);
+  async function reloadLiveData() {
+    if (APPS_SCRIPT_URL) {
+      await Promise.allSettled([syncFromSheet(), loadChangesSummary()]);
+    } else {
+      await loadChangesSummary();
     }
+    refreshAllVisuals();
+    updateStats();
+    updateSelectedCard();
   }
 
   function populateFilters() {
@@ -894,9 +1165,15 @@
       showToast("ExcelJS did not load.", 3500);
       return;
     }
-    if (!state.sheetTemplate) {
-      const res = await fetch("data/sheet_template.json");
-      state.sheetTemplate = await res.json();
+    try {
+      if (!state.sheetTemplate) {
+        const res = await fetch("data/sheet_template.json");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        state.sheetTemplate = await res.json();
+      }
+    } catch (_err) {
+      showToast("Could not load workbook template.", 3500);
+      return;
     }
 
     const wb = new ExcelJS.Workbook();
@@ -1089,7 +1366,11 @@
     const revert = last.map(function (c) {
       return { code: c.code, nextStatus: c.prevStatus, nextDate: c.prevDate };
     });
-    await applyChanges(revert, false);
+    const ok = await applyChanges(revert, false);
+    if (!ok) {
+      state.undoStack.push(last);
+      el.btnUndo.disabled = false;
+    }
   });
 
   el.searchInput.addEventListener("input", function () {
@@ -1155,6 +1436,8 @@
     });
   });
 
+  el.btnShowChanges.addEventListener("click", showSelectedChanges);
+
   el.btnExportXlsx.addEventListener("click", exportXlsx);
 
   el.btnResetLocal.addEventListener("click", function () {
@@ -1176,7 +1459,10 @@
   if (APPS_SCRIPT_URL) {
     el.btnSyncReload.classList.remove("hidden");
     el.btnResetLocal.classList.add("hidden");
-    el.btnSyncReload.addEventListener("click", syncFromSheet);
+    el.btnSyncReload.addEventListener("click", function () {
+      state.monthChangesCache = {};
+      void reloadLiveData();
+    });
 
     const persistPin = function () {
       const val = el.editPin.value;
@@ -1303,9 +1589,7 @@
       updateStats();
       el.loading.classList.add("hidden");
 
-      if (APPS_SCRIPT_URL) {
-        await syncFromSheet();
-      }
+      await reloadLiveData();
     } catch (err) {
       el.loading.querySelector(".loading-box").textContent =
         "Failed to load map data. Serve map/ over HTTP (not file://).";
