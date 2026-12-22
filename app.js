@@ -21,7 +21,7 @@
 
   // Application state
   const state = {
-    units: {},        // ehak_kood -> { code, name, ov, mk, tyyp, cell, initialStatus, status, initialDate, checkedDate }
+    units: {},        // ehak_kood -> { code, name, ov, mk, tyyp, cell, initialStatus, status, initialDate, checkedDate, stale }
     cellToCode: {},   // "A2" -> ehak_kood
     layers: {},       // ehak_kood -> L.GeoJSON sublayer
     progress: {},     // "mk|ov|name" -> { done, skipped, total, updatedAt }
@@ -148,7 +148,7 @@
   function getPendingChanges(unit) {
     const empty = { entries: [], months: [], added: 0, renamed: 0, deleted: 0, total: 0 };
     if (!state.changesSummary || !state.changesSummary.by_settlement) return empty;
-    if (unit.status !== "yellow") return empty;
+    if (unit.status !== "yellow" || !unit.stale) return empty;
     const list = state.changesSummary.by_settlement[asulaKey(unit)];
     if (!Array.isArray(list) || list.length === 0) return empty;
     const entries = list.filter(function (e) {
@@ -840,6 +840,7 @@
             cell: state.units[sheetChanges[0].code].cell,
             status: sheetChanges[0].nextStatus,
             date: sheetChanges[0].nextDate,
+            stale: sheetChanges[0].nextStale ? true : undefined,
             asula: sheetChanges[0].nextStatus === "green" ? asulaKey(state.units[sheetChanges[0].code]) : undefined,
             pin: el.editPin.value
           }
@@ -851,6 +852,7 @@
                 status: c.nextStatus,
                 date: c.nextDate
               };
+              if (c.nextStale) item.stale = true;
               if (c.nextStatus === "green") item.asula = asulaKey(state.units[c.code]);
               return item;
             }),
@@ -894,13 +896,20 @@
           nextDate = u.checkedDate;
         }
 
-        if (u.status !== nextStatus || u.checkedDate !== nextDate) {
+        const nextStale =
+          c.nextStale !== undefined
+            ? Boolean(c.nextStale && nextStatus === "yellow")
+            : (nextStatus === "yellow" && nextStatus === u.status ? Boolean(u.stale) : false);
+
+        if (u.status !== nextStatus || u.checkedDate !== nextDate || Boolean(u.stale) !== nextStale) {
           effective.push({
             code: c.code,
             prevStatus: u.status,
             nextStatus: nextStatus,
             prevDate: u.checkedDate,
-            nextDate: nextDate
+            nextDate: nextDate,
+            prevStale: Boolean(u.stale),
+            nextStale: nextStale
           });
         }
       });
@@ -910,6 +919,7 @@
       effective.forEach(function (c) {
         state.units[c.code].status = c.nextStatus;
         state.units[c.code].checkedDate = c.nextDate;
+        state.units[c.code].stale = c.nextStale;
         refreshUnitVisual(c.code);
       });
       updateStats();
@@ -921,6 +931,7 @@
           effective.forEach(function (c) {
             state.units[c.code].status = c.prevStatus;
             state.units[c.code].checkedDate = c.prevDate;
+            state.units[c.code].stale = c.prevStale;
             refreshUnitVisual(c.code);
           });
           updateStats();
@@ -966,12 +977,14 @@
           throw new Error((data && data.error) || "Read failed");
         }
         const dates = data.dates || {};
+        const staleMap = (data.stale && typeof data.stale === "object") ? data.stale : {};
         state.progress = (data.progress && typeof data.progress === "object") ? data.progress : {};
         for (const code in state.units) {
           const u = state.units[code];
           if (u.cell) {
             u.status = data.cells[u.cell] || "default";
             u.checkedDate = dates[u.cell] || "";
+            u.stale = u.status === "yellow" && Boolean(staleMap[u.cell]);
           }
         }
         if (data.hasPin) {
@@ -1222,8 +1235,11 @@
         } else if (status === "green") {
           cell.fill = fillGreen;
         }
-        if (noteDate) {
-          cell.note = "Checked: " + noteDate;
+        const noteParts = [];
+        if (noteDate) noteParts.push("Checked: " + noteDate);
+        if (status === "yellow" && unit && unit.stale) noteParts.push("ADS update");
+        if (noteParts.length > 0) {
+          cell.note = noteParts.join("\n");
         }
       });
 
@@ -1364,7 +1380,7 @@
     el.btnUndo.disabled = state.undoStack.length === 0;
     if (!last) return;
     const revert = last.map(function (c) {
-      return { code: c.code, nextStatus: c.prevStatus, nextDate: c.prevDate };
+      return { code: c.code, nextStatus: c.prevStatus, nextDate: c.prevDate, nextStale: c.prevStale };
     });
     const ok = await applyChanges(revert, false);
     if (!ok) {
@@ -1449,6 +1465,7 @@
     for (const code in state.units) {
       state.units[code].status = state.units[code].initialStatus;
       state.units[code].checkedDate = state.units[code].initialDate;
+      state.units[code].stale = false;
     }
     refreshAllVisuals();
     updateStats();
@@ -1532,7 +1549,8 @@
           initialStatus: status,
           status: status,
           initialDate: initDate,
-          checkedDate: initDate
+          checkedDate: initDate,
+          stale: false
         };
         if (arr[4]) {
           state.cellToCode[arr[4]] = code;
