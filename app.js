@@ -117,6 +117,11 @@
     return y + "-" + m + "-" + day;
   }
 
+  function formatEtDate(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+    return m ? m[3] + "." + m[2] + "." + m[1] : String(iso || "");
+  }
+
   function escapeHtml(str) {
     return String(str)
       .replace(/&/g, "&amp;")
@@ -255,7 +260,7 @@
 
   function tooltipHtml(unit) {
     const dateLine = unit.checkedDate
-      ? "<br/>Checked: <strong>" + escapeHtml(unit.checkedDate) + "</strong>"
+      ? "<br/>Checked: <strong>" + escapeHtml(formatEtDate(unit.checkedDate)) + "</strong>"
       : "";
     const prog = unit.status !== "green" ? getUnitProgress(unit) : null;
     const progLine = prog
@@ -502,7 +507,7 @@
     tr.appendChild(mkNum(rec.yellow));
     tr.appendChild(mkNum(rec.green));
     tr.appendChild(mkNum(rec.def));
-    tr.appendChild(mkNum(rec.lastDate || "—"));
+    tr.appendChild(mkNum(rec.lastDate ? formatEtDate(rec.lastDate) : "—"));
 
     tr.addEventListener("click", function () {
       state.filterMk = options.targetMk || "";
@@ -627,7 +632,7 @@
     el.selMeta.textContent = u.ov + " · " + u.mk;
     el.selStatus.textContent =
       "Status: " + STATUS_LABELS[u.status] +
-      (u.checkedDate ? " · Checked: " + u.checkedDate : "");
+      (u.checkedDate ? " · Checked: " + formatEtDate(u.checkedDate) : "");
 
     const prog = u.status !== "green" ? getUnitProgress(u) : null;
     if (prog) {
@@ -646,7 +651,7 @@
       if (pend.renamed) parts.push(pend.renamed + " renamed");
       if (pend.deleted) parts.push("-" + pend.deleted + " deleted");
       el.selChangesSummary.textContent =
-        "ADS changes" + (u.checkedDate ? " since " + u.checkedDate : "") + ": " + parts.join(", ");
+        "ADS changes" + (u.checkedDate ? " since " + formatEtDate(u.checkedDate) : "") + ": " + parts.join(", ");
       el.selChangesSummary.classList.remove("hidden");
       el.btnOpenWmeChanges.href = buildWmeUrl(u, "changes");
       el.btnOpenWmeChanges.textContent = "Open Changes in WME (+" + pend.total + ")";
@@ -1161,7 +1166,7 @@
       title.textContent = u.name;
       const sub = document.createElement("span");
       sub.className = "search-sub";
-      sub.textContent = u.ov + ", " + u.mk + (u.checkedDate ? " · " + u.checkedDate : "");
+      sub.textContent = u.ov + ", " + u.mk + (u.checkedDate ? " · " + formatEtDate(u.checkedDate) : "");
       left.appendChild(title);
       left.appendChild(sub);
 
