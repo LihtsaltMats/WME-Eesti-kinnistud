@@ -268,7 +268,6 @@
     return (
       "<strong>" + escapeHtml(unit.name) + "</strong><br/>" +
       escapeHtml(unit.ov) + ", " + escapeHtml(unit.mk) + "<br/>" +
-      "EHAK " + escapeHtml(unit.code) + "<br/>" +
       "Status: <strong>" + escapeHtml(STATUS_LABELS[unit.status]) + "</strong>" +
       dateLine +
       progLine +
@@ -625,7 +624,7 @@
     el.selEmpty.classList.add("hidden");
     el.selDetails.classList.remove("hidden");
     el.selName.textContent = u.name;
-    el.selMeta.textContent = u.ov + " · " + u.mk + " · EHAK " + u.code;
+    el.selMeta.textContent = u.ov + " · " + u.mk;
     el.selStatus.textContent =
       "Status: " + STATUS_LABELS[u.status] +
       (u.checkedDate ? " · Checked: " + u.checkedDate : "");
@@ -758,6 +757,14 @@
       errRow.textContent = "Could not load change details.";
       el.selChangesList.appendChild(errRow);
     }
+  }
+
+  function clearSelection() {
+    const prev = state.selectedCode;
+    if (!prev) return;
+    state.selectedCode = null;
+    refreshUnitVisual(prev);
+    updateSelectedCard();
   }
 
   function selectUnit(code, zoomTo) {
@@ -1389,9 +1396,16 @@
     }
   });
 
-  el.searchInput.addEventListener("input", function () {
-    renderSearchResults(el.searchInput.value);
-  });
+  function handleSearchInput() {
+    const val = el.searchInput.value;
+    renderSearchResults(val);
+    if (!val.trim()) {
+      clearSelection();
+    }
+  }
+
+  el.searchInput.addEventListener("input", handleSearchInput);
+  el.searchInput.addEventListener("search", handleSearchInput);
 
   el.filterMk.addEventListener("change", function () {
     state.filterMk = el.filterMk.value;
